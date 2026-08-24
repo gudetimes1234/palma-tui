@@ -1,0 +1,18 @@
+[package]
+name = "palma-tui-engine"
+version = "0.1.0"
+edition = "2021"
+description = "Async Rust bridge for streaming Claude output into a Textual/Coconut UI"
+license = "MIT"
+
+[[bin]]
+name = "palma-tui-engine"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.40", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

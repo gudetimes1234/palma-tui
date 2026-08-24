@@ -1,0 +1,190 @@
+"""Coconut/Textual frontend for the palma-tui Claude streaming layout."""
+
+import asyncio
+import json
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
+
+from textual import events
+from textual.app import App, ComposeResult
+from textual.containers import Horizontal, Vertical
+from textual.message import Message
+from textual.reactive import reactive
+from textual.widgets import Footer, Header, Input, RichLog, Static, Tree
+from textual.worker import work
+
+JsonPayload = dict[str, Any]
+
+
+@dataclass(frozen=True)
+class RoutedChunk:
+    """Represents a normalized payload routed to a target widget."""
+
+    panel: str
+    text: str
+
+
+def parse_json_line(raw_line: str) -> JsonPayload:
+    """Decode a single line from the Rust bridge into a JSON object."""
+
+    raw_line = raw_line.strip()
+    if not raw_line:
+        return {"status": "noop", "text": ""}
+
+    try:
+        decoded = json.loads(raw_line)
+    except json.JSONDecodeError:
+        return {"status": "raw", "text": raw_line}
+
+    return decoded if isinstance(decoded, dict) else {"status": "raw", "text": raw_line}
+
+
+def normalize_payload(payload: JsonPayload) -> JsonPayload:
+    """Normalize keys so routing logic can stay pure and deterministic."""
+
+    status = str(payload.get("status", "raw"))
+    text = payload.get("text") or payload.get("message") or payload.get("content") or ""
+    return {"status": status, "text": str(text)}
+
+
+def route_payload(payload: JsonPayload) -> RoutedChunk:
+    """Route normalized payloads to UI panels with Coconut pattern matching."""
+
+    match payload:
+        case {"status": "assistant", "text": text}:
+            return RoutedChunk(panel="chat", text=f"🤖 {text}")
+        case {"status": "stderr", "text": text}:
+            return RoutedChunk(panel="chat", text=f"⚠ {text}")
+        case {"status": "raw", "text": text}:
+            return RoutedChunk(panel="chat", text=text)
+        case {"status": "noop", "text": _}:
+            return RoutedChunk(panel="chat", text="")
+        case {"status": status, "text": text}:
+            return RoutedChunk(panel="chat", text=f"[{status}] {text}")
+        case _:
+            return RoutedChunk(panel="chat", text=str(payload))
+
+
+class PromptSubmitted(Message):
+    """Message generated when the user submits a prompt."""
+
+    def __init__(self, value: str) -> None:
+        super().__init__()
+        self.value = value
+
+
+class OpenCodeLayoutApp(App[None]):
+    """High-fidelity terminal layout inspired by OpenCode."""
+
+    CSS = """
+    Screen {
+        layout: vertical;
+    }
+
+    #root-grid {
+        height: 1fr;
+    }
+
+    #sidebar {
+        width: 32;
+        border: round #3d3d3d;
+    }
+
+    #right-column {
+        width: 1fr;
+    }
+
+    #chat-stream {
+        height: 1fr;
+        border: round #3d3d3d;
+    }
+
+    #prompt-input {
+        height: 3;
+        border: round #3d3d3d;
+    }
+    """
+
+    BINDINGS = [("ctrl+c", "quit", "Quit")]
+
+    chat_lines: reactive[int] = reactive(0)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._bridge_process: asyncio.subprocess.Process | None = None
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=True)
+        with Horizontal(id="root-grid"):
+            yield Tree("Workspace", id="sidebar")
+            with Vertical(id="right-column"):
+                yield RichLog(id="chat-stream", wrap=True, highlight=True)
+                yield Input(placeholder="Send prompt to Claude…", id="prompt-input")
+        yield Footer()
+
+    async def on_mount(self) -> None:
+        sidebar = self.query_one("#sidebar", Tree)
+        sidebar.root.expand()
+        sidebar.root.add("src")
+        sidebar.root.add("Cargo.toml")
+        sidebar.root.add("app.coco")
+        self.consume_bridge_stream()
+
+    async def on_input_submitted(self, event: Input.Submitted) -> None:
+        await self.post_message(PromptSubmitted(event.value))
+        event.input.value = ""
+
+    async def on_prompt_submitted(self, event: PromptSubmitted) -> None:
+        if not event.value.strip() or self._bridge_process is None or self._bridge_process.stdin is None:
+            return
+
+        self._bridge_process.stdin.write((event.value + "\n").encode("utf-8"))
+        await self._bridge_process.stdin.drain()
+
+        chat = self.query_one("#chat-stream", RichLog)
+        chat.write(f"🧑 {event.value}")
+
+    @work(exclusive=True)
+    async def consume_bridge_stream(self) -> None:
+        """Run bridge reader in a worker so the main UI loop never blocks."""
+
+        self._bridge_process = await asyncio.create_subprocess_exec(
+            "cargo",
+            "run",
+            "--quiet",
+            cwd=".",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+
+        if self._bridge_process.stdout is None:
+            return
+
+        chat = self.query_one("#chat-stream", RichLog)
+
+        while True:
+            line = await self._bridge_process.stdout.readline()
+            if not line:
+                break
+
+            routed = (
+                line.decode("utf-8", errors="replace")
+                |> parse_json_line
+                |> normalize_payload
+                |> route_payload
+            )
+
+            if routed.text:
+                chat.write(routed.text)
+                self.chat_lines += 1
+
+    async def on_unmount(self, _: events.Unmount) -> None:
+        if self._bridge_process is not None and self._bridge_process.returncode is None:
+            self._bridge_process.terminate()
+            await self._bridge_process.wait()
+
+
+if __name__ == "__main__":
+    OpenCodeLayoutApp().run()
