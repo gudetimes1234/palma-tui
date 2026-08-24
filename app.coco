@@ -1,0 +1,252 @@
+#!/usr/bin/env coconut
+"""PalmaTUI — OpenCode-inspired terminal frontend, written in Coconut.
+
+Data loop (async, never blocks a UI frame):
+
+    Rust engine thread            Textual asyncio loop (this file)
+    ─────────────────            ─────────────────────────────────
+    claude stdout ──► buffer ──► set_interval(1/30) tick
+                                   └─ engine.drain(64)      (wait-free)
+                                        |> map$(clean)      (str -> dict|None)
+                                        |> filter$(bool)    (drop garbage)
+                                        |> map$(route)      (match -> widget)
+                                        |> consume          (force the lazy chain)
+
+`drain` is backed by crossbeam's `try_recv`, so a tick with no traffic costs
+~nothing and a burst is capped at 64 messages — either way the frame budget
+holds and Textual keeps painting at full speed. Input travels the other
+direction: Input.Submitted -> engine.send(prompt) -> Rust writer task -> child
+stdin. The GIL is released the moment `send` enqueues, so typing never stalls.
+"""
+
+import json
+from typing import Optional
+
+from textual.app import App, ComposeResult
+from textual.containers import Horizontal, Vertical
+from textual.widgets import DirectoryTree, Footer, Header, Input, RichLog, Static
+
+# The Rust engine is optional at import time: the TUI degrades to a scripted
+# mock so the layout can be developed without a compiled extension present.
+try:
+    from palmatui_engine import ClaudeEngine  # type: ignore[import-not-found]
+except ImportError:
+    ClaudeEngine = None
+
+
+# ──────────────────────────────────────────────────────────────────────────
+# Pure pipeline stages (no widget access — trivially unit-testable)
+# ──────────────────────────────────────────────────────────────────────────
+
+def clean(raw: str) -> Optional[dict]:
+    """One stream-json line -> validated payload dict, or None for noise."""
+    stripped = raw |> .strip()
+    if not stripped:
+        return None
+    try:
+        return stripped |> json.loads
+    except json.JSONDecodeError:
+        return None
+
+
+def extract_text(payload: dict) -> str:
+    """Assistant payload -> concatenated text blocks, via a lazy pipe chain."""
+    return (
+        payload.get("message", {}).get("content", [])
+        |> filter$(block -> block.get("type") == "text")
+        |> map$(.get("text", ""))
+        |> "".join
+    )
+
+
+def summarize_tools(payload: dict) -> str:
+    """Assistant payload -> one-line summary of any tool_use blocks."""
+    return (
+        payload.get("message", {}).get("content", [])
+        |> filter$(block -> block.get("type") == "tool_use")
+        |> map$(block -> f"[tool] {block.get('name', '?')}")
+        |> "\n".join
+    )
+
+
+# ──────────────────────────────────────────────────────────────────────────
+# Mock engine — same duck type as the Rust ClaudeEngine, used when the
+# compiled extension is absent so the layout stays runnable standalone.
+# ──────────────────────────────────────────────────────────────────────────
+
+class MockEngine:
+    def __init__(self):
+        self._script: list[str] = [
+            {"type": "system", "subtype": "init", "session_id": "mock-0001",
+             "model": "claude-fable-5"} |> json.dumps,
+            {"type": "assistant", "message": {"content": [
+                {"type": "text",
+                 "text": "Mock engine online. Build the Rust extension with "
+                         "`maturin develop --release` for a live session."}]}}
+            |> json.dumps,
+            {"type": "result", "subtype": "success", "total_cost_usd": 0.0,
+             "duration_ms": 12} |> json.dumps,
+        ]
+
+    def send(self, prompt: str) -> None:
+        self._script.append(
+            {"type": "assistant", "message": {"content": [
+                {"type": "text", "text": f"(mock echo) {prompt}"}]}} |> json.dumps)
+
+    def drain(self, max_items: int = 64) -> list[str]:
+        # Yield one line per tick to imitate streaming cadence.
+        return [self._script.pop(0)] if self._script else []
+
+    def is_alive(self) -> bool = True
+
+    def shutdown(self) -> None = None
+
+
+# ──────────────────────────────────────────────────────────────────────────
+# The Textual application
+# ──────────────────────────────────────────────────────────────────────────
+
+class PalmaTUI(App):
+    """Multi-panel layout: sidebar (workspace) | chat stream / prompt input."""
+
+    TITLE = "PalmaTUI"
+    SUB_TITLE = "headless claude · rust engine · coconut frontend"
+
+    CSS = """
+    Screen { background: $surface; }
+
+    #workspace {
+        width: 32;
+        min-width: 24;
+        border-right: solid $primary 60%;
+        background: $panel;
+    }
+    #workspace > .title {
+        padding: 0 1;
+        background: $primary 20%;
+        color: $text;
+        text-style: bold;
+    }
+
+    #chat-log {
+        border: round $primary 60%;
+        background: $surface;
+        padding: 0 1;
+    }
+
+    #prompt-row { height: 3; }
+    #prompt {
+        border: round $accent;
+    }
+
+    #status-bar {
+        height: 1;
+        background: $panel;
+        color: $text-muted;
+        padding: 0 1;
+    }
+    """
+
+    BINDINGS = [("ctrl+q", "quit", "Quit")]
+
+    def __init__(self, session_id: Optional[str] = None):
+        super().__init__()
+        # Prefer the Rust engine; fall back to the mock transparently.
+        self.engine = (
+            ClaudeEngine(session_id=session_id, initial_prompt="initial")
+            if ClaudeEngine is not None
+            else MockEngine()
+        )
+
+    # ── Layout ────────────────────────────────────────────────────────────
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=True)
+        with Horizontal():
+            # Left sidebar: workspace / file-tree navigation
+            with Vertical(id="workspace"):
+                yield Static("WORKSPACE", classes="title")
+                yield DirectoryTree(".", id="file-tree")
+            # Right split: chat stream on top, prompt input below
+            with Vertical(id="main"):
+                yield RichLog(id="chat-log", wrap=True, highlight=True, markup=True)
+                with Vertical(id="prompt-row"):
+                    yield Input(placeholder="Message claude… (Enter to send)", id="prompt")
+                yield Static("booting engine…", id="status-bar")
+        yield Footer()
+
+    # ── Async data loop ───────────────────────────────────────────────────
+
+    def on_mount(self) -> None:
+        # 30 Hz pump. Each tick is wait-free (crossbeam try_recv under the
+        # hood), so an idle engine costs microseconds and a busy one is
+        # bounded at 64 messages — the render loop never starves.
+        self.set_interval(1 / 30, self.pump)
+        self.query_one("#prompt", Input).focus()
+
+    def pump(self) -> None:
+        """One frame's worth of engine output through the pure pipeline."""
+        (
+            self.engine.drain(64)
+            |> map$(clean)
+            |> filter$(bool)
+            |> map$(self.route)
+            |> consume
+        )
+
+    # ── Message routing: payload status keys -> layout widgets ────────────
+
+    def route(self, payload: dict) -> None:
+        chat = self.query_one("#chat-log", RichLog)
+        status = self.query_one("#status-bar", Static)
+
+        match payload:
+            case {"type": "system", "subtype": "init"}:
+                sid = payload.get("session_id", "?")
+                model = payload.get("model", "?")
+                status.update(f"session {sid} · {model} · ready")
+
+            case {"type": "assistant"}:
+                text = payload |> extract_text
+                tools = payload |> summarize_tools
+                if text:
+                    chat.write(f"[bold cyan]claude[/] {text}")
+                if tools:
+                    chat.write(f"[dim]{tools}[/]")
+
+            case {"type": "result"}:
+                cost = payload.get("total_cost_usd", 0)
+                ms = payload.get("duration_ms", 0)
+                status.update(f"turn done · {ms} ms · ${cost:.4f}")
+
+            case {"type": "engine_stderr", "text": text}:
+                chat.write(f"[yellow]engine⚠[/] [dim]{text}[/]")
+
+            case {"type": "engine_exit", "text": code}:
+                status.update(f"engine exited (code {code})")
+
+            case {"type": "engine_error", "text": text}:
+                chat.write(f"[bold red]engine error[/] {text}")
+
+            case _:
+                # user echoes, tool_result frames, etc. — visible but dim,
+                # never silently dropped.
+                chat.write(f"[dim]{payload.get('type', '?')} frame[/]")
+
+    # ── Upstream: prompt input -> engine stdin ────────────────────────────
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        prompt = event.value |> .strip()
+        if not prompt:
+            return
+        self.query_one("#chat-log", RichLog).write(f"[bold green]you[/] {prompt}")
+        event.input.clear()
+        # Non-blocking: enqueues onto the Rust writer task and returns.
+        self.engine.send(prompt)
+
+    def on_unmount(self) -> None:
+        self.engine.shutdown()
+
+
+if __name__ == "__main__":
+    PalmaTUI() |> .run()

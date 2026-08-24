@@ -1,0 +1,43 @@
+[package]
+name = "palmatui-engine"
+version = "0.1.0"
+edition = "2021"
+description = "Async Rust driver for headless claude-code, exposed to Python/Coconut via PyO3"
+
+[lib]
+# The Python host imports this as `palmatui_engine`.
+name = "palmatui_engine"
+# cdylib  -> the .so/.pyd that Python loads (built with `maturin develop`)
+# rlib    -> lets Rust integration tests / future bin targets link against it
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# PyO3: the Python <-> Rust bridge. `extension-module` tells the linker the
+# Python symbols are provided by the host interpreter at import time.
+# `abi3-py310`: stable-ABI wheel, one build works on every CPython >= 3.10.
+pyo3 = { version = "0.26", features = ["extension-module", "abi3-py310"] }
+
+# Tokio: async subprocess management. We only pull the features we use so the
+# compiled extension stays lean.
+tokio = { version = "1", features = [
+    "rt-multi-thread", # background runtime thread pool
+    "process",         # tokio::process::Command (non-blocking child I/O)
+    "io-util",         # AsyncBufReadExt::lines, AsyncWriteExt
+    "sync",            # mpsc channels between writer task and Python callers
+    "macros",
+    "time",
+] }
+
+# serde_json: validate/wrap the stream-json lines crossing the FFI boundary.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# crossbeam-channel: the *sync* MPMC channel the Python side polls. Its
+# `try_recv` never blocks, so the Textual frame loop can pump it at 30 FPS
+# without ever holding up a render.
+crossbeam-channel = "0.5"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
