@@ -9,3 +9,6 @@ __pycache__/
 # Coconut build artifacts (app.py is generated from app.coco)
 __coconut_cache__/
 app.py
+palmatui.svg
+*.svg
+!docs/*.svg

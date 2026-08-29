@@ -80,12 +80,26 @@ impl ClaudeEngine {
     /// * `session_id`      — resumes an existing conversation when given.
     /// * `initial_prompt`  — first user turn, delivered via stdin stream-json.
     /// * `permission_mode` — one of default|acceptEdits|plan|bypassPermissions.
+    /// * `model`           — optional model override passed to `--model`.
+    /// * `cwd`             — working directory for the child process.
+    /// * `partial_messages` — stream token-level deltas (`stream_event` frames)
+    ///   so the UI can paint text as it is generated instead of per message.
     #[new]
-    #[pyo3(signature = (session_id=None, initial_prompt=None, permission_mode=None))]
+    #[pyo3(signature = (
+        session_id=None,
+        initial_prompt=None,
+        permission_mode=None,
+        model=None,
+        cwd=None,
+        partial_messages=true,
+    ))]
     fn new(
         session_id: Option<String>,
         initial_prompt: Option<String>,
         permission_mode: Option<String>,
+        model: Option<String>,
+        cwd: Option<String>,
+        partial_messages: bool,
     ) -> PyResult<Self> {
         let (in_tx, mut in_rx) = tokio_mpsc::unbounded_channel::<String>();
         let (out_tx, out_rx) = crossbeam_channel::unbounded::<String>();
@@ -131,6 +145,17 @@ impl ClaudeEngine {
                         .arg(permission_mode.as_deref().unwrap_or("bypassPermissions"));
                     if let Some(sid) = &session_id {
                         cmd.arg("--resume").arg(sid);
+                    }
+                    if let Some(model) = &model {
+                        cmd.arg("--model").arg(model);
+                    }
+                    if partial_messages {
+                        // Token-level deltas; only valid alongside
+                        // --output-format stream-json, which we always set.
+                        cmd.arg("--include-partial-messages");
+                    }
+                    if let Some(dir) = &cwd {
+                        cmd.current_dir(dir);
                     }
                     cmd.stdin(std::process::Stdio::piped())
                         .stdout(std::process::Stdio::piped())
