@@ -36,9 +36,14 @@ from textual.widgets import DirectoryTree, Footer, Header, Input, Static
 # The Rust engine is optional at import time: the TUI degrades to a scripted
 # mock so the layout can be developed without a compiled extension present.
 try:
-    from palmatui_engine import ClaudeEngine  # type: ignore[import-not-found]
+    from ._engine import ClaudeEngine  # type: ignore[import-not-found]
 except ImportError:
-    ClaudeEngine = None
+    try:
+        # Running the compiled app.py directly (dev loop) means there is no
+        # parent package, so the relative import above cannot resolve.
+        from palmatui._engine import ClaudeEngine  # type: ignore[import-not-found]
+    except ImportError:
+        ClaudeEngine = None
 
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
@@ -440,6 +445,15 @@ class PalmaTUI(App):
     def __init__(self, session_id: Optional[str] = None):
         super().__init__()
         self.engine = make_engine(session_id)
+        # Widget handles, bound once in on_mount. Never re-query per frame:
+        # App.query_one searches the *active* screen, so a query would raise
+        # NoMatches the moment a modal (the help overlay) is on top — and it
+        # costs a DOM walk 42 times a second for no reason.
+        self.status_bar: Optional[StatusBar] = None
+        self.chat: Optional[ChatView] = None
+        self.prompt: Optional[Input] = None
+        self.file_tree: Optional[WorkspaceTree] = None
+        self.sidebar = None  # NB: `tree` is an App property — hence file_tree
         # Streaming state machine.
         self._msg: Optional[ChatMessage] = None      # message being streamed
         self._thinking: Optional[ChatMessage] = None
@@ -462,13 +476,18 @@ class PalmaTUI(App):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.query_one("#workspace").border_title = "workspace"
+        self.status_bar = self.query_one(StatusBar)
+        self.chat = self.query_one("#chat", ChatView)
+        self.prompt = self.query_one("#prompt", Input)
+        self.file_tree = self.query_one("#file-tree", WorkspaceTree)
+        self.sidebar = self.query_one("#workspace")
+        self.sidebar.border_title = "workspace"
         self.query_one("#main").border_title = "conversation"
         # 30 Hz engine pump; 12 Hz cosmetic tick for spinners and timers, so
         # animation cost is independent of stream volume.
         self.set_interval(1 / 30, self.pump)
         self.set_interval(1 / 12, self.tick)
-        self.query_one("#prompt", Input).focus()
+        self.prompt.focus()
 
     # ── Async data loop ───────────────────────────────────────────────────
 
@@ -489,7 +508,7 @@ class PalmaTUI(App):
     def tick(self) -> None:
         """Cosmetic frame: spinners, elapsed timers, engine liveness."""
         self._frame += 1
-        status = self.query_one(StatusBar)
+        status = self.status_bar
         for card in self._tools.values():
             if card.state == "running":
                 card.flush(self._frame)
@@ -501,7 +520,7 @@ class PalmaTUI(App):
     # ── Message routing: payload status keys -> layout widgets ────────────
 
     def route(self, payload: dict) -> None:
-        status = self.query_one(StatusBar)
+        status = self.status_bar
 
         match payload:
             case {"type": "system", "subtype": "init"}:
@@ -562,7 +581,7 @@ class PalmaTUI(App):
 
     def stream(self, event: dict) -> None:
         """Token-level frames from --include-partial-messages."""
-        status = self.query_one(StatusBar)
+        status = self.status_bar
 
         match event:
             case {"type": "message_start", "message": {"id": mid}}:
@@ -631,7 +650,7 @@ class PalmaTUI(App):
     def add(self, widget):
         """Mount into the transcript, keeping the view pinned to the newest
         content only when the reader is already at the bottom."""
-        chat = self.query_one("#chat", ChatView)
+        chat = self.chat
         stick = chat.at_bottom()
         chat.mount(widget)
         widget.flush()
@@ -647,7 +666,7 @@ class PalmaTUI(App):
             return
         self.add(ChatMessage("user", prompt)).finalize()
         event.input.clear()
-        status = self.query_one(StatusBar)
+        status = self.status_bar
         status.state = "busy"
         status.turn_started = time.monotonic()
         # Non-blocking: enqueues onto the Rust writer task and returns.
@@ -656,7 +675,7 @@ class PalmaTUI(App):
     def on_directory_tree_file_selected(self, event: DirectoryTree.FileSelected) -> None:
         """Tree selection composes a prompt instead of opening a viewer — the
         file tree is a reference-picker for the conversation."""
-        prompt = self.query_one("#prompt", Input)
+        prompt = self.prompt
         prefix = "" if not prompt.value or prompt.value.endswith(" ") else " "
         prompt.value = f"{prompt.value}{prefix}@{event.path} "
         prompt.action_end()
@@ -668,18 +687,17 @@ class PalmaTUI(App):
         self.push_screen(HelpScreen())
 
     def action_toggle_sidebar(self) -> None:
-        sidebar = self.query_one("#workspace")
-        sidebar.display = not sidebar.display
+        self.sidebar.display = not self.sidebar.display
 
     def action_clear_chat(self) -> None:
-        self.query_one("#chat", ChatView).remove_children()
+        self.chat.remove_children()
         self._tools.clear()
         self._msg = None
         self._thinking = None
 
     def action_restart_engine(self) -> None:
         """Respawn the subprocess, resuming the session it was serving."""
-        status = self.query_one(StatusBar)
+        status = self.status_bar
         session = status.session or None
         self.engine.shutdown()
         self.engine = make_engine(session)
@@ -689,10 +707,10 @@ class PalmaTUI(App):
                              )).finalize()
 
     def action_focus_tree(self) -> None:
-        self.query_one("#file-tree", DirectoryTree).focus()
+        self.file_tree.focus()
 
     def action_focus_prompt(self) -> None:
-        self.query_one("#prompt", Input).focus()
+        self.prompt.focus()
 
     def on_unmount(self) -> None:
         self.engine.shutdown()

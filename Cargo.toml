@@ -5,8 +5,8 @@ edition = "2021"
 description = "Async Rust driver for headless claude-code, exposed to Python/Coconut via PyO3"
 
 [lib]
-# The Python host imports this as `palmatui_engine`.
-name = "palmatui_engine"
+# Built as the `palmatui._engine` submodule of the Python package.
+name = "_engine"
 # cdylib  -> the .so/.pyd that Python loads (built with `maturin develop`)
 # rlib    -> lets Rust integration tests / future bin targets link against it
 crate-type = ["cdylib", "rlib"]

@@ -8,7 +8,10 @@ __pycache__/
 
 # Coconut build artifacts (app.py is generated from app.coco)
 __coconut_cache__/
-app.py
+python/palmatui/app.py
+
+# compiled extension dropped into the package by `maturin develop`
+*.so
 
 # screenshots are regenerated, keep the committed pair only
 *.svg

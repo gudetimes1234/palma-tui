@@ -3,11 +3,23 @@ requires = ["maturin>=1.7"]
 build-backend = "maturin"
 
 [project]
-name = "palmatui-engine"
+name = "palma-tui"
 version = "0.1.0"
-description = "Rust engine bridge for the PalmaTUI Coconut/Textual frontend"
+description = "A fast terminal UI for headless Claude Code"
 requires-python = ">=3.10"
+# Textual is a runtime dependency; Coconut is build-time only (app.coco is
+# compiled to app.py before the wheel is built).
+dependencies = ["textual>=0.85"]
+
+[project.scripts]
+palmatui = "palmatui.__main__:main"
 
 [tool.maturin]
-# Module name must match the #[pymodule] fn in src/lib.rs
-module-name = "palmatui_engine"
+# Mixed Rust/Python project: the package lives under python/, the compiled
+# extension is installed into it as the private `palmatui._engine` submodule.
+python-source = "python"
+module-name = "palmatui._engine"
+# app.py is generated from app.coco and deliberately gitignored; maturin skips
+# gitignored files by default, so it has to be named explicitly or the wheel
+# ships an engine with no frontend.
+include = [{ path = "python/palmatui/app.py", format = ["sdist", "wheel"] }]

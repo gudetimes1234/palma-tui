@@ -1,4 +1,4 @@
-//! palmatui_engine — async Rust driver for the headless `claude` binary.
+//! palmatui._engine — async Rust driver for the headless `claude` binary.
 //!
 //! Architecture (how the data loop hooks together without blocking the UI):
 //!
@@ -294,9 +294,9 @@ impl Drop for ClaudeEngine {
     }
 }
 
-/// Python module entry point: `from palmatui_engine import ClaudeEngine`.
+/// Python module entry point: `from palmatui._engine import ClaudeEngine`.
 #[pymodule]
-fn palmatui_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ClaudeEngine>()?;
     Ok(())
 }
