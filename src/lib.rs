@@ -3,7 +3,7 @@
 //! Architecture (how the data loop hooks together without blocking the UI):
 //!
 //! ```text
-//!   Python/Coconut (Textual frame loop, 30 FPS)
+//!   Python (Textual frame loop, 30 FPS)
 //!     │  engine.send(prompt)      -- non-blocking: pushes onto tokio mpsc
 //!     │  engine.drain(max)        -- non-blocking: crossbeam try_recv loop
 //!     ▼

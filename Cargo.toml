@@ -2,7 +2,7 @@
 name = "palmatui-engine"
 version = "0.1.0"
 edition = "2021"
-description = "Async Rust driver for headless claude-code, exposed to Python/Coconut via PyO3"
+description = "Async Rust driver for headless claude-code, exposed to Python via PyO3"
 
 [lib]
 # Built as the `palmatui._engine` submodule of the Python package.

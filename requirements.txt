@@ -1,9 +1,0 @@
-# Frontend language + TUI framework
-coconut[watch]>=3.1   # Coconut compiler (functional Python); [watch] enables `coconut --watch` recompile-on-save
-textual>=0.85         # Rich multi-panel TUI framework
-
-# Rust <-> Python bridge (builds palmatui_engine from Cargo.toml / src/lib.rs)
-maturin>=1.7          # `maturin develop --release` installs the PyO3 extension into the active venv
-
-# Optional developer tooling
-textual-dev>=1.6      # `textual console` live devtools while the TUI runs

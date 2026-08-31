@@ -9,10 +9,9 @@ driving a headless `claude` session over stream-json.
   persistent `claude` subprocess on a dedicated Tokio runtime and exposes a non-blocking
   `ClaudeEngine` to Python. Token-level deltas (`--include-partial-messages`) mean text paints as
   it is generated.
-- **Frontend (Coconut / Textual):** `python/palmatui/app.coco` renders the panels and pumps engine output
-  through a functional pipeline at 30 Hz. Deltas are coalesced into one repaint per frame, so a
-  fast stream costs 30 repaints/second rather than one per token. `python/palmatui/app.py` is
-  generated — edit `app.coco` only.
+- **Frontend (Python / Textual):** `python/palmatui/app.py` renders the panels and pumps engine
+  output through a pure pipeline at 30 Hz. Deltas are coalesced into one repaint per frame, so a
+  fast stream costs 30 repaints/second rather than one per token.
 
 ## Install on CachyOS (or any Arch-based distro)
 
@@ -24,13 +23,13 @@ sudo pacman -S --needed rust uv nodejs npm
 npm install -g @anthropic-ai/claude-code
 claude   # run once to log in
 
-# 3. Build the frontend, then install the whole thing as a command
+# 3. Build and install
 cd palma-tui
-uv venv && uv pip install -r requirements.txt
-source .venv/bin/activate
-coconut --target 3.11 python/palmatui/app.coco   # app.coco -> app.py
-uv tool install .                                # installs the `palmatui` command
+uv tool install .
 ```
+
+That one command compiles the Rust engine, builds the wheel and puts `palmatui` on your PATH
+(`~/.local/bin`). Add `--force` to reinstall over an existing copy.
 
 Then run it from anywhere:
 
@@ -40,17 +39,17 @@ palmatui --session <id>        # resume an existing Claude Code session
 palmatui --version
 ```
 
-`uv tool install` puts `palmatui` on your PATH (`~/.local/bin`). Re-run
-`coconut ... && uv tool install . --force` after changing `app.coco`.
-
 ### Running from the source tree
 
 ```bash
+uv sync                        # venv + textual + dev tools
 source .venv/bin/activate
-maturin develop --release                        # engine into the venv
-coconut --watch --target 3.11 python/palmatui/app.coco
+maturin develop --release      # engine into the venv, package installed editable
 python -m palmatui
 ```
+
+`maturin develop` installs the package editable against `python/palmatui/`, so edits to `app.py`
+take effect on the next run with no rebuild. Only the Rust side needs `maturin develop` again.
 
 Without the compiled engine the app falls back to a scripted mock stream, so the layout still
 runs and still exercises the streaming code path.
@@ -72,9 +71,9 @@ runs and still exercises the streaming code path.
 
 ## Notes
 
-- `uv venv` picks the newest interpreter it finds; the engine builds an `abi3-py310` wheel, so one
+- `uv` picks the newest interpreter it finds; the engine builds an `abi3-py310` wheel, so one
   build works across CPython ≥ 3.10 regardless of which one it picked.
 - The engine defaults to `--permission-mode bypassPermissions` — the headless session auto-approves
   tool use. Change it in `src/lib.rs` (valid modes: `default`, `acceptEdits`, `plan`,
   `bypassPermissions`).
-- `coconut --watch --target 3.11 python/palmatui/app.coco` recompiles on save during development.
+- Toolchains are pinned: `rust-toolchain.toml` (Rust), `uv.lock` (Python), `Cargo.lock` (crates).

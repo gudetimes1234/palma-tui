@@ -5,22 +5,21 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Commands
 
 ```bash
-source .venv/bin/activate        # uv-managed venv: coconut, textual, maturin
+uv tool install . --force        # THE build: compiles Rust, builds the wheel, installs `palmatui`
 
-uv venv && uv pip install -r requirements.txt   # (re)create the environment — use uv, not pip
+uv sync                          # dev environment (venv + textual + textual-dev)
+source .venv/bin/activate
 maturin develop --release        # build palmatui._engine + editable-install the package
 cargo check                      # fast Rust type-check without building the wheel
-
-coconut --target 3.11 python/palmatui/app.coco          # app.coco -> app.py
-coconut --watch --target 3.11 python/palmatui/app.coco  # recompile on save
 python -m palmatui               # run the TUI from the source tree
-
-uv tool install . --force        # (re)install the `palmatui` command on PATH
 ```
 
-`maturin develop` installs the package **editable**, pointing at `python/palmatui/`, so
-`coconut --watch` plus `python -m palmatui` is the fast dev loop — no reinstall per edit.
-Installing the standalone command is the only step that needs a rebuild.
+`uv tool install .` is the whole build — `pyproject.toml` sets `build-backend = "maturin"`, so
+there is nothing to chain. Use **uv**, never pip.
+
+`maturin develop` installs the package **editable**, pointing at `python/palmatui/`, so editing
+`app.py` and re-running `python -m palmatui` is the fast dev loop. Only Rust changes need a
+rebuild.
 
 There is no test suite yet. Verification is done headlessly with Textual's Pilot:
 
@@ -55,11 +54,10 @@ extension is installed into it as the private `palmatui._engine` submodule, and
 - Engine lifecycle is surfaced as synthetic JSON frames (`engine_stderr`, `engine_exit`,
   `engine_error`, `engine_raw`) so the frontend routes them like any Claude payload.
 
-**Coconut frontend — `app.coco`** (compiles to a Textual app)
+**Python frontend — `app.py`** (a Textual app)
 - Layout: `WorkspaceTree` sidebar | transcript (`ChatView`) / `Input` prompt / `StatusBar`.
-- Two timers: 30 Hz engine pump
-  (`drain(96) |> map$(clean) |> filter$(bool) |> map$(route) |> consume`) and a 12 Hz cosmetic
-  tick for spinners/elapsed time, so animation cost is independent of stream volume.
+- Two timers: 30 Hz engine pump (`drain(96)`, `clean` each line, drop falsy, `route`) and a 12 Hz
+  cosmetic tick for spinners/elapsed time, so animation cost is independent of stream volume.
 - Streaming: `route` matches top-level frames, `stream` matches `stream_event` deltas. Text deltas
   append into a buffer and mark the widget dirty; the pump repaints dirty widgets **once per
   frame** — never per token.
@@ -70,11 +68,11 @@ extension is installed into it as the private `palmatui._engine` submodule, and
 
 ## Invariants and gotchas
 
-- `python/palmatui/app.py` is generated from `app.coco` — never edit it directly (gitignored, as
-  is `__coconut_cache__/`). Because maturin skips gitignored files, `pyproject.toml` names it
-  explicitly under `[tool.maturin] include` — drop that and the wheel ships an engine with no
-  frontend, and the installed command dies with `ModuleNotFoundError: palmatui.app`.
-- Use **uv**, never pip, for the Python environment.
+- Use **uv**, never pip, for the Python environment. `uv tool install .` is the only build command;
+  do not reintroduce a second compile step in front of it.
+- `python/palmatui/app.py` is a hand-edited source file. It used to be generated from `app.coco`
+  by Coconut — that step, the `[tool.maturin] include` workaround it forced, and the gitignore
+  entry are all gone. Do not re-add them.
 - pyo3 must stay ≥0.26 to build against modern CPython; the crate builds an `abi3-py310` wheel.
   `Python::allow_threads` is deprecated — use `py.detach`.
 - Valid `--permission-mode` values: `default`, `acceptEdits`, `plan`, `bypassPermissions`.

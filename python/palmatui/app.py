@@ -1,4 +1,4 @@
-#!/usr/bin/env coconut
+#!/usr/bin/env python3
 """PalmaTUI — a lazygit-flavoured terminal frontend for headless Claude Code.
 
 Data loop (async, never blocks a UI frame):
@@ -7,10 +7,9 @@ Data loop (async, never blocks a UI frame):
     ─────────────────            ─────────────────────────────────
     claude stdout ──► buffer ──► set_interval(1/30) tick
                                    └─ engine.drain(96)      (wait-free)
-                                        |> map$(clean)      (str -> dict|None)
-                                        |> filter$(bool)    (drop garbage)
-                                        |> map$(route)      (match -> widget)
-                                        |> consume          (force the lazy chain)
+                                        clean(line)         (str -> dict|None)
+                                        drop falsy          (drop garbage)
+                                        route(payload)      (match -> widget)
                                    └─ flush dirty widgets   (one repaint / frame)
 
 `drain` is backed by crossbeam's `try_recv`, so an idle tick costs ~nothing and
@@ -39,8 +38,8 @@ try:
     from ._engine import ClaudeEngine  # type: ignore[import-not-found]
 except ImportError:
     try:
-        # Running the compiled app.py directly (dev loop) means there is no
-        # parent package, so the relative import above cannot resolve.
+        # Running app.py directly (rather than `python -m palmatui`) means
+        # there is no parent package, so the relative import cannot resolve.
         from palmatui._engine import ClaudeEngine  # type: ignore[import-not-found]
     except ImportError:
         ClaudeEngine = None
@@ -69,11 +68,11 @@ TOOL_HINTS = {
 
 def clean(raw: str) -> Optional[dict]:
     """One stream-json line -> validated payload dict, or None for noise."""
-    stripped = raw |> .strip()
+    stripped = raw.strip()
     if not stripped:
         return None
     try:
-        return stripped |> json.loads
+        return json.loads(stripped)
     except json.JSONDecodeError:
         return None
 
@@ -85,24 +84,22 @@ def blocks_of(payload: dict) -> list:
 
 
 def text_of(payload: dict) -> str:
-    """Assistant payload -> concatenated text blocks, via a lazy pipe chain."""
-    return (
-        payload
-        |> blocks_of
-        |> filter$(block -> block.get("type") == "text")
-        |> map$(.get("text", ""))
-        |> "".join
+    """Assistant payload -> concatenated text blocks."""
+    return "".join(
+        block.get("text", "")
+        for block in blocks_of(payload)
+        if block.get("type") == "text"
     )
 
 
 def tool_uses_of(payload: dict) -> list:
     """Assistant payload -> its tool_use blocks."""
-    return payload |> blocks_of |> filter$(block -> block.get("type") == "tool_use") |> list
+    return [block for block in blocks_of(payload) if block.get("type") == "tool_use"]
 
 
 def tool_results_of(payload: dict) -> list:
     """User payload -> its tool_result blocks (the other half of a tool call)."""
-    return payload |> blocks_of |> filter$(block -> block.get("type") == "tool_result") |> list
+    return [block for block in blocks_of(payload) if block.get("type") == "tool_result"]
 
 
 def summarize_input(name: str, tool_input: dict) -> str:
@@ -324,8 +321,8 @@ class MockEngine:
     def __init__(self, session_id=None, initial_prompt=None, permission_mode=None,
                  model=None, cwd=None, partial_messages=True):
         self._queue: list[str] = [
-            {"type": "system", "subtype": "init", "session_id": "mock-session-0001",
-             "model": "mock-engine"} |> json.dumps,
+            json.dumps({"type": "system", "subtype": "init",
+                        "session_id": "mock-session-0001", "model": "mock-engine"}),
         ]
         self._alive = True
         self.script(
@@ -338,25 +335,25 @@ class MockEngine:
         """Queue one scripted assistant turn as genuine stream-json frames."""
         mid = f"msg_{len(self._queue)}"
         push = self._queue.append
-        push({"type": "stream_event", "event": {
-            "type": "message_start", "message": {"id": mid, "role": "assistant"}}} |> json.dumps)
+        push(json.dumps({"type": "stream_event", "event": {
+            "type": "message_start", "message": {"id": mid, "role": "assistant"}}}))
         if tool is not None:
             name, arg = tool
-            push({"type": "stream_event", "event": {
+            push(json.dumps({"type": "stream_event", "event": {
                 "type": "content_block_start", "index": 0,
                 "content_block": {"type": "tool_use", "id": f"{mid}_tool",
-                                  "name": name, "input": {"file_path": arg}}}} |> json.dumps)
-            push({"type": "user", "message": {"content": [
+                                  "name": name, "input": {"file_path": arg}}}}))
+            push(json.dumps({"type": "user", "message": {"content": [
                 {"type": "tool_result", "tool_use_id": f"{mid}_tool",
-                 "content": "ok"}]}} |> json.dumps)
+                 "content": "ok"}]}}))
         for word in reply.split(" "):
-            push({"type": "stream_event", "event": {
+            push(json.dumps({"type": "stream_event", "event": {
                 "type": "content_block_delta", "index": 1,
-                "delta": {"type": "text_delta", "text": word + " "}}} |> json.dumps)
-        push({"type": "stream_event", "event": {"type": "message_stop"}} |> json.dumps)
-        push({"type": "result", "subtype": "success", "total_cost_usd": 0.0021,
-              "duration_ms": 640,
-              "usage": {"input_tokens": 1180, "output_tokens": 96}} |> json.dumps)
+                "delta": {"type": "text_delta", "text": word + " "}}}))
+        push(json.dumps({"type": "stream_event", "event": {"type": "message_stop"}}))
+        push(json.dumps({"type": "result", "subtype": "success", "total_cost_usd": 0.0021,
+                         "duration_ms": 640,
+                         "usage": {"input_tokens": 1180, "output_tokens": 96}}))
 
     def send(self, prompt: str) -> None:
         self.script(f"(mock echo) {prompt}")
@@ -387,7 +384,7 @@ class PalmaTUI(App):
     """Multi-panel layout: workspace sidebar | transcript / prompt / status."""
 
     TITLE = "PalmaTUI"
-    SUB_TITLE = "headless claude · rust engine · coconut frontend"
+    SUB_TITLE = "headless claude · rust engine · textual frontend"
 
     CSS = """
     Screen { background: #0d1117; }
@@ -493,13 +490,10 @@ class PalmaTUI(App):
 
     def pump(self) -> None:
         """One frame's worth of engine output through the pure pipeline."""
-        (
-            self.engine.drain(96)
-            |> map$(clean)
-            |> filter$(bool)
-            |> map$(self.route)
-            |> consume
-        )
+        for line in self.engine.drain(96):
+            payload = clean(line)
+            if payload:
+                self.route(payload)
         # Coalesced repaint: every widget touched this frame is painted once.
         for widget in self._dirty:
             widget.flush()
@@ -661,7 +655,7 @@ class PalmaTUI(App):
     # ── Upstream: prompt input -> engine stdin ────────────────────────────
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        prompt = event.value |> .strip()
+        prompt = event.value.strip()
         if not prompt:
             return
         self.add(ChatMessage("user", prompt)).finalize()
@@ -717,4 +711,4 @@ class PalmaTUI(App):
 
 
 if __name__ == "__main__":
-    PalmaTUI() |> .run()
+    PalmaTUI().run()
